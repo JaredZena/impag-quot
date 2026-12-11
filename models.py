@@ -1825,6 +1825,104 @@ class AgroProjectMessage(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
 
+# ==================== Actividad: audit log, errors, session replay ====================
+# Written by services/audit.py (middleware + SQLAlchemy flush hook) and
+# routes/audit.py. Recordings themselves live in R2 (replays/...), never here.
+# Plan and retention: docs/AUDIT_LOG_PLAN.md.
+
+
+class AuditRequest(Base):
+    """One mutating API request, or one failed request (>= 400) from a known
+    person or job. Body, response detail and traceback only when it failed."""
+
+    __tablename__ = "audit_request"
+
+    id = Column(Integer, primary_key=True)
+    request_key = Column(String(36), nullable=False, unique=True)
+    at = Column(DateTime(timezone=True), nullable=False, index=True)
+    actor = Column(String(255), nullable=True, index=True)
+    actor_kind = Column(String(10), nullable=False)  # user | job | public
+    method = Column(String(8), nullable=False)
+    path = Column(String(500), nullable=False)
+    query = Column(String(1000), nullable=True)
+    status = Column(SmallInteger, nullable=False)
+    duration_ms = Column(Integer, nullable=True)
+    replay_session_id = Column(String(36), nullable=True, index=True)
+    client_request_id = Column(String(36), nullable=True, index=True)
+    ip = Column(String(64), nullable=True)
+    user_agent = Column(String(400), nullable=True)
+    request_body = Column(Text, nullable=True)
+    error_detail = Column(Text, nullable=True)
+    traceback = Column(Text, nullable=True)
+
+
+class AuditChange(Base):
+    """One row inserted/updated/deleted (or one bulk UPDATE/DELETE statement),
+    with only the columns that changed: {"price": [old, new]}."""
+
+    __tablename__ = "audit_change"
+
+    id = Column(Integer, primary_key=True)
+    at = Column(DateTime(timezone=True), nullable=False, index=True)
+    request_key = Column(String(36), nullable=True, index=True)
+    replay_session_id = Column(String(36), nullable=True, index=True)
+    actor = Column(String(255), nullable=True, index=True)
+    actor_kind = Column(String(10), nullable=False)  # user | job | public | script
+    table_name = Column(String(80), nullable=False, index=True)
+    row_id = Column(String(120), nullable=True)
+    action = Column(String(12), nullable=False)  # insert | update | delete | bulk_update | bulk_delete
+    label = Column(String(300), nullable=True)
+    search_text = Column(String(400), nullable=True)  # lowercase, no accents
+    changes = Column(JSON, nullable=True)
+
+    __table_args__ = (Index("ix_audit_change_table_row", "table_name", "row_id"),)
+
+
+class ClientEvent(Base):
+    """An error the person saw in the admin: API error (the exact message),
+    JS error, crashed screen, error toast, alert(), expired session."""
+
+    __tablename__ = "client_event"
+
+    id = Column(Integer, primary_key=True)
+    at = Column(DateTime(timezone=True), nullable=False, index=True)
+    client_ts = Column(Float, nullable=True)  # ms since epoch, browser clock (seek in replay)
+    actor = Column(String(255), nullable=True, index=True)
+    replay_session_id = Column(String(36), nullable=True, index=True)
+    kind = Column(String(24), nullable=False)
+    message = Column(Text, nullable=False)
+    fingerprint = Column(String(40), nullable=False, index=True)
+    search_text = Column(Text, nullable=True)  # lowercase, no accents
+    page_url = Column(String(1000), nullable=True)
+    client_request_id = Column(String(36), nullable=True)
+    status = Column(SmallInteger, nullable=True)
+    method = Column(String(8), nullable=True)
+    endpoint = Column(String(500), nullable=True)
+    detail = Column(JSON, nullable=True)
+    user_agent = Column(String(400), nullable=True)
+
+
+class ReplaySession(Base):
+    """A browser-tab recording. Chunks: R2 replays/<started day>/<id>/<seq>.json.gz."""
+
+    __tablename__ = "replay_session"
+
+    id = Column(String(36), primary_key=True)
+    actor = Column(String(255), nullable=True, index=True)
+    started_at = Column(DateTime(timezone=True), nullable=False, index=True)
+    last_seen_at = Column(DateTime(timezone=True), nullable=False)
+    first_ts = Column(Float, nullable=True)  # first rrweb event, ms epoch (browser clock)
+    last_ts = Column(Float, nullable=True)
+    chunk_count = Column(Integer, nullable=False, default=0)
+    bytes = Column(Integer, nullable=False, default=0)
+    error_count = Column(Integer, nullable=False, default=0)
+    first_url = Column(String(1000), nullable=True)
+    last_url = Column(String(1000), nullable=True)
+    user_agent = Column(String(400), nullable=True)
+    ip = Column(String(64), nullable=True)
+    storage_prefix = Column(String(200), nullable=False)
+
+
 if database_url.startswith("sqlite"):
     # Tests point DATABASE_URL at sqlite — the Neon endpoint-option rewrite
     # below is postgres-only (a sqlite URL has no hostname) and the pg pool
@@ -1837,9 +1935,11 @@ else:
         0
     ]  # Get the endpoint ID from the hostname
 
-    # Add the endpoint ID to the connection options
+    # Add the endpoint ID to the connection options (Neon only: a local
+    # Postgres, e.g. a pg_dump copy for testing, rejects the option).
     query_params = parse_qs(parsed_url.query)
-    query_params["options"] = [f"endpoint={endpoint_id}"]
+    if (parsed_url.hostname or "").endswith("neon.tech"):
+        query_params["options"] = [f"endpoint={endpoint_id}"]
     new_query = urlencode(query_params, doseq=True)
 
     # Reconstruct the URL with the new query parameters and explicit psycopg2 driver
@@ -1874,3 +1974,10 @@ def get_db():
         yield db
     finally:
         db.close()
+
+
+# Audit log: every Session (app, scripts, tests) records who changed what in
+# audit_change. Never raises; see services/audit.py.
+from services.audit import install_hooks as _install_audit_hooks  # noqa: E402
+
+_install_audit_hooks()

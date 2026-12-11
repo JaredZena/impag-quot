@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from auth import verify_google_token
+from services import audit, audit_context
 from models import Conversation, ConversationMessage, Query, get_db
 from routes.agroproyectos import router as agroproyectos_router
 from routes.agroproyectos import storefront_router as agroproyectos_storefront_router
@@ -19,6 +20,8 @@ from routes.ai_usage import router as ai_usage_router
 from routes.apoyos import jobs_router as apoyos_jobs_router
 from routes.apoyos import router as apoyos_router
 from routes.apoyos import storefront_router as apoyos_storefront_router
+from routes.audit import router as audit_router
+from routes.audit import jobs_router as audit_jobs_router
 from routes.auth_session import router as auth_session_router
 from routes.balance import router as balance_router
 from routes.campaigns import router as campaigns_router
@@ -133,6 +136,7 @@ class _ServerErrorKeepsCors:
                 raise
             print(f"❌ Unhandled error on {scope['method']} {scope['path']}")
             traceback.print_exc()
+            audit_context.note_traceback(traceback.format_exc())
             response = JSONResponse(
                 status_code=500,
                 content={
@@ -143,6 +147,9 @@ class _ServerErrorKeepsCors:
 
 
 app.add_middleware(_ServerErrorKeepsCors)
+# Between the two: sees the JSON 500 (with its traceback) and runs inside CORS.
+app.add_middleware(audit.AuditMiddleware)
+audit.PROCESS_LABEL = "system"
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
@@ -160,6 +167,8 @@ app.add_middleware(
 
 # Include routers
 app.include_router(auth_session_router)
+app.include_router(audit_router)
+app.include_router(audit_jobs_router)
 app.include_router(products_router)
 app.include_router(product_images_router)
 app.include_router(suppliers_router)

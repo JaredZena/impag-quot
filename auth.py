@@ -10,6 +10,8 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from google.auth.transport import requests
 from google.oauth2 import id_token
 
+from services import audit_context
+
 # Your Google OAuth Client ID
 GOOGLE_CLIENT_ID = (
     "223254458497-5tllach8urthlqtcau15sr35kaeicaqc.apps.googleusercontent.com"
@@ -162,7 +164,14 @@ def verify_google_token(
     """
     Verify the bearer token — a Google ID token or an app session token — and
     check the user is allowlisted. When DISABLE_AUTH=true, returns a dev user.
+    The verified email is handed to the audit log (services/audit_context.py).
     """
+    user = _verify_bearer(token)
+    audit_context.set_actor(user.get("email"))
+    return user
+
+
+def _verify_bearer(token: HTTPAuthorizationCredentials | None) -> dict:
     if DISABLE_AUTH:
         return DEV_USER
 
