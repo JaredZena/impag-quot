@@ -26,6 +26,36 @@ router = APIRouter(
 )
 
 
+# Bombeo kits synced from JD's sheet (services/bombeo_sheet_sync.py): every
+# publish rewrites their Product.price to the sheet cost ÷ (1 − 0.30), so a hand
+# edit in the admin is silently lost a day later (Hernán, 12-08). The admin shows
+# these prices read-only and PUT refuses to change them.
+SHEET_KIT_PREFIX = "gsheet:kit:"
+SHEET_PRICE_LOCKED = (
+    "El precio de este kit de bombeo viene de la hoja de JD «Plantillas Villarreal "
+    "Division Equipos» (costo ÷ 0.70) y se vuelve a poner cada vez que se publica. "
+    "Cámbialo en la hoja; si el costo de la hoja está mal, avísale a JD."
+)
+
+
+def sheet_priced_ids(db: Session, product_ids) -> set:
+    """Ids among product_ids whose price comes from the bombeo sheet sync."""
+    ids = [i for i in product_ids if i is not None]
+    if not ids:
+        return set()
+    rows = (
+        db.query(SupplierProduct.product_id)
+        .filter(
+            SupplierProduct.product_id.in_(ids),
+            SupplierProduct.supplier_sku.like(f"{SHEET_KIT_PREFIX}%"),
+            SupplierProduct.archived_at.is_(None),
+        )
+        .distinct()
+        .all()
+    )
+    return {r[0] for r in rows}
+
+
 # Pydantic models for request/response
 def _unit_upper(value):
     # "caja " and "Caja" are CAJA: the enum values are uppercase.
@@ -607,15 +637,24 @@ def get_products(
 
     # The stock the team keeps (Stock page) lives on the supplier rows, not on
     # Product.stock; one grouped query for the whole page.
-    supplier_stock = dict(
-        db.query(SupplierProduct.product_id, func.coalesce(func.sum(SupplierProduct.stock), 0))
-        .filter(
-            SupplierProduct.product_id.in_([p.id for p in products]),
-            SupplierProduct.archived_at.is_(None),
+    supplier_stock = (
+        dict(
+            db.query(
+                SupplierProduct.product_id,
+                func.coalesce(func.sum(SupplierProduct.stock), 0),
+            )
+            .filter(
+                SupplierProduct.product_id.in_([p.id for p in products]),
+                SupplierProduct.archived_at.is_(None),
+            )
+            .group_by(SupplierProduct.product_id)
+            .all()
         )
-        .group_by(SupplierProduct.product_id)
-        .all()
-    ) if products else {}
+        if products
+        else {}
+    )
+
+    from_sheet = sheet_priced_ids(db, [p.id for p in products])
 
     for p in products:
         # Get currency for calculated prices or check supplier currencies for manual prices
@@ -669,6 +708,7 @@ def get_products(
                 float(p.calculated_price) if p.calculated_price is not None else None
             ),
             "is_calculated_price": p.price is None and p.calculated_price is not None,
+            "price_from_sheet": p.id in from_sheet,
             "currency": calculated_currency,  # Currency of the calculated price
             "embedded": p.embedded,
             "is_active": p.is_active,
@@ -854,6 +894,7 @@ def get_product(
         ),
         "is_calculated_price": product.price is None
         and product.calculated_price is not None,
+        "price_from_sheet": bool(sheet_priced_ids(db, [product.id])),
         "currency": calculated_currency,  # Currency of the calculated price
         "embedded": product.embedded,
         "is_active": product.is_active,
@@ -946,7 +987,15 @@ def update_product(
                 "message": None,
             }
 
-    for key, value in product.model_dump(exclude_unset=True).items():
+    changes = product.model_dump(exclude_unset=True)
+    if "price" in changes and sheet_priced_ids(db, [db_product.id]):
+        current = float(db_product.price) if db_product.price is not None else None
+        new = changes["price"]
+        # The full edit form re-sends the unchanged price: only a real change is refused.
+        if new is None or current is None or abs(float(new) - current) >= 0.005:
+            raise HTTPException(status_code=409, detail=SHEET_PRICE_LOCKED)
+
+    for key, value in changes.items():
         if key == "storefront_title" and value is not None:
             # Blank clears the override so the store keeps its own title.
             value = " ".join(value.split())[:200] or None
