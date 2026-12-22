@@ -1,5 +1,6 @@
 """
-Hermetic tests for «Guías de video» (GET /guias, routes/guias.py): the R2
+Hermetic tests for «Guías de video» (GET /guias) and «Videos» (GET /guias/videos),
+routes/guias.py: the R2
 client is a fake, so nothing reaches the network.
 
 Run: venv/bin/python -m pytest tests/test_guias.py -q
@@ -20,13 +21,14 @@ client = TestClient(app)
 
 
 class FakeR2:
-    def __init__(self, manifest=None, error=None):
+    def __init__(self, manifest=None, error=None, key="guias/manifest.json"):
+        self.key = key
         self.manifest = manifest
         self.error = error
         self.signed = []
 
     def get_object(self, Bucket, Key):
-        assert Key == "guias/manifest.json"
+        assert Key == self.key
         if self.error:
             raise self.error
         if self.manifest is None:
@@ -176,3 +178,99 @@ def test_read_failure_is_a_502_in_spanish(monkeypatch, fake):
     r = client.get("/guias")
     assert r.status_code == 502
     assert "guías" in r.json()["detail"]
+
+
+# ---------- GET /guias/videos ----------
+
+
+def video(**over):
+    v = {
+        "n": 3,
+        "title": "Huevitos de codorniz en casa",
+        "folder": "codornices-casa",
+        "status": "Programado",
+        "fb_at": "2027-01-16 14:00",
+        "ig_at": "2027-01-16 14:00",
+        "yt_at": "2027-01-16 14:00",
+        "yt_url": "https://youtube.com/shorts/7q94B6esUhA",
+        "page_url": "https://www.todoparaelcampo.com.mx/codorniz-casa",
+        "guide": {
+            "title": "Codornices en casa",
+            "price": 149,
+            "buy_url": "https://www.todoparaelcampo.com.mx/planos/codorniz-casa",
+        },
+        "guide_status": "A la venta",
+        "guide_key": "codorniz-casa",
+        "views": 12500,
+        "follows": 40,
+        "data_at": "2026-12-21",
+        "rentabilidad": "rentable · gana $2,475/año",
+        "notes": "Nota",
+        "cover_key": "guias/videos/codornices-casa/abc-portada.jpg",
+    }
+    v.update(over)
+    return v
+
+
+def vfake(manifest=None, **kw):
+    return FakeR2(manifest, key="guias/videos.json", **kw)
+
+
+def test_videos_nothing_synced_yet(monkeypatch):
+    use(monkeypatch, vfake(None))
+    r = client.get("/guias/videos")
+    assert r.status_code == 200
+    assert r.json()["data"] == {"synced_at": None, "videos": []}
+
+
+def test_videos_rows_with_signed_cover(monkeypatch):
+    fake = use(
+        monkeypatch,
+        vfake({"version": 1, "updated_at": "2026-12-22T10:00:00", "videos": [video()]}),
+    )
+    data = client.get("/guias/videos").json()["data"]
+    assert data["synced_at"] == "2026-12-22T10:00:00"
+    (v,) = data["videos"]
+    assert v["title"] == "Huevitos de codorniz en casa"
+    assert v["views"] == 12500 and v["follows"] == 40
+    assert v["guide"]["price"] == 149 and v["guide_key"] == "codorniz-casa"
+    assert v["cover_url"].startswith(
+        "https://r2.test/guias/videos/codornices-casa/abc-portada.jpg"
+    )
+    assert "cover_key" not in v
+    assert [p["Key"] for p in fake.signed] == [
+        "guias/videos/codornices-casa/abc-portada.jpg"
+    ]
+
+
+def test_videos_bad_values_are_dropped(monkeypatch):
+    use(
+        monkeypatch,
+        vfake(
+            {
+                "videos": [
+                    "nope",
+                    video(title=""),
+                    video(
+                        title="Sin datos",
+                        views="mucho",
+                        follows=-3,
+                        guide={"title": ""},
+                        cover_key="cotizacion/1/x.jpg",
+                        fb_at="  ",
+                    ),
+                ]
+            }
+        ),
+    )
+    (v,) = client.get("/guias/videos").json()["data"]["videos"]
+    assert v["title"] == "Sin datos"
+    assert v["views"] is None and v["follows"] is None
+    assert v["guide"] is None and v["cover_url"] is None and v["fb_at"] is None
+
+
+def test_videos_read_failure_is_a_502_in_spanish(monkeypatch):
+    use(monkeypatch, vfake(manifest=b"{not json"))
+    r = client.get("/guias/videos")
+    assert r.status_code == 502
+    assert "videos" in r.json()["detail"]

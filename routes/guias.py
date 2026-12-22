@@ -6,6 +6,11 @@ goes out.
 - GET /guias   (Google auth, everyone on the team)
   The catalog plus short-lived links to open or download each PDF, the cover
   and a light copy of the reel.
+- GET /guias/videos   (Google auth, everyone on the team)
+  Every reel, with or without a guide: status, FB/IG/YouTube post times, FB
+  views and follows, its guide, the profit audit and notes (what Jared's
+  «IMPAG Reels» Google Sheet showed until 2026-12-22), plus a signed cover.
+  Its manifest is `guias/videos.json`, written by the same script.
 
 Nothing here writes. The catalog is a JSON manifest in R2
 (`guias/manifest.json`, private bucket) that Jared's machine writes with
@@ -33,16 +38,17 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/guias", tags=["guias"])
 
 MANIFEST_KEY = "guias/manifest.json"
+VIDEOS_KEY = "guias/videos.json"
 # Long enough for a page left open through the day; the admin reloads the list
 # when it comes back to a tab older than an hour.
 LINK_SECONDS = 12 * 3600
 STATUSES = {"a_la_venta", "en_revision"}
 
 
-def _read_manifest() -> dict | None:
+def _read_manifest(key: str = MANIFEST_KEY) -> dict | None:
     """The manifest, or None when nothing has been synced yet."""
     try:
-        obj = get_r2_client().get_object(Bucket=r2_bucket_name, Key=MANIFEST_KEY)
+        obj = get_r2_client().get_object(Bucket=r2_bucket_name, Key=key)
     except ClientError as e:
         if e.response.get("Error", {}).get("Code") in ("NoSuchKey", "404"):
             return None
@@ -179,4 +185,70 @@ def list_guias(user=Depends(verify_google_token)):
             "link_seconds": LINK_SECONDS,
             "guides": guides,
         },
+    }
+
+
+def _video_view(v: dict) -> dict | None:
+    """One row of guias/videos.json as the admin shows it; None when it has no title."""
+    title = _str(v.get("title"))
+    if not title:
+        return None
+    g = v.get("guide") if isinstance(v.get("guide"), dict) else None
+    guide = None
+    if g and _str(g.get("title")):
+        guide = {
+            "title": _str(g.get("title")),
+            "price": _int(g.get("price")),
+            "buy_url": _str(g.get("buy_url")),
+        }
+    cover = _safe_key(v.get("cover_key"))
+    return {
+        "n": _int(v.get("n")),
+        "title": title,
+        "folder": _str(v.get("folder")),
+        "status": _str(v.get("status")),
+        "fb_at": _str(v.get("fb_at")),
+        "ig_at": _str(v.get("ig_at")),
+        "yt_at": _str(v.get("yt_at")),
+        "yt_url": _str(v.get("yt_url")),
+        "page_url": _str(v.get("page_url")),
+        "guide": guide,
+        "guide_status": _str(v.get("guide_status")),
+        "guide_key": _str(v.get("guide_key")),
+        "views": _int(v.get("views")),
+        "follows": _int(v.get("follows")),
+        "data_at": _str(v.get("data_at")),
+        "rentabilidad": _str(v.get("rentabilidad")),
+        "notes": _str(v.get("notes")),
+        "cover_url": _sign(cover, "image/jpeg") if cover else None,
+    }
+
+
+@router.get("/videos")
+def list_videos(user=Depends(verify_google_token)):
+    """Every reel in the registry, as impag-videos last synced it."""
+    try:
+        manifest = _read_manifest(VIDEOS_KEY)
+    except (ClientError, BotoCoreError, ValueError) as e:
+        logger.exception("guias videos manifest read failed")
+        raise HTTPException(
+            status_code=502,
+            detail="No se pudo leer la lista de videos. Intenta de nuevo.",
+        ) from e
+    if not manifest:
+        return {"success": True, "data": {"synced_at": None, "videos": []}}
+    videos = []
+    for v in manifest.get("videos") or []:
+        if not isinstance(v, dict):
+            continue
+        try:
+            view = _video_view(v)
+        except (ClientError, BotoCoreError):
+            logger.exception("guias videos: could not sign %s", v.get("folder"))
+            view = None
+        if view:
+            videos.append(view)
+    return {
+        "success": True,
+        "data": {"synced_at": _str(manifest.get("updated_at")), "videos": videos},
     }
