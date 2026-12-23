@@ -37,6 +37,41 @@ SHEET_PRICE_LOCKED = (
     "Cámbialo en la hoja; si el costo de la hoja está mal, avísale a JD."
 )
 
+SHEET_MARGIN_LOCKED = (
+    "El margen de este kit de bombeo es fijo: 30% (costo de la hoja de JD ÷ 0.70) y "
+    "se vuelve a poner cada vez que se publica."
+)
+
+# Text columns the product form fills, with their size in Postgres: longer text
+# was a bare 500 (Hernán pasted a whole description into «Nombre», 12-18).
+PRODUCT_TEXT_LIMITS = {
+    "name": ("El nombre", 255),
+    "sku": ("El código (SKU)", 100),
+    "base_sku": ("El SKU base", 50),
+}
+PRODUCT_PRICE_MAX = 99_999_999.99  # numeric(10, 2)
+
+
+def check_product_limits(fields: dict) -> None:
+    """400 in plain Spanish for a value the product table can't hold."""
+    for key, (label, limit) in PRODUCT_TEXT_LIMITS.items():
+        value = fields.get(key)
+        if value and len(value) > limit:
+            hint = (
+                " Deja aquí solo el nombre y pega lo demás en Descripción."
+                if key == "name"
+                else ""
+            )
+            raise HTTPException(
+                status_code=400,
+                detail=f"{label} es muy largo ({len(value):,} letras, máximo {limit}).{hint}",
+            )
+    price = fields.get("price")
+    if price is not None and not (0 <= price <= PRODUCT_PRICE_MAX):
+        raise HTTPException(
+            status_code=400, detail="El precio no es válido. Revisa la cantidad."
+        )
+
 
 def sheet_priced_ids(db: Session, product_ids) -> set:
     """Ids among product_ids whose price comes from the bombeo sheet sync."""
@@ -916,6 +951,8 @@ def create_product(
     db: Session = Depends(get_db),
     user: dict = Depends(verify_google_token),
 ):
+    check_product_limits(product.model_dump())
+
     # Check for duplicate SKU
     existing = db.query(Product).filter(Product.sku == product.sku).first()
     if existing:
@@ -988,7 +1025,15 @@ def update_product(
             }
 
     changes = product.model_dump(exclude_unset=True)
-    if "price" in changes and sheet_priced_ids(db, [db_product.id]):
+    check_product_limits(changes)
+    sheet_priced = bool({"price", "default_margin"} & changes.keys()) and bool(
+        sheet_priced_ids(db, [db_product.id])
+    )
+    if sheet_priced and changes.get("default_margin") is not None:
+        margin = float(db_product.default_margin or 0)
+        if abs(float(changes["default_margin"]) - margin) >= 0.00005:
+            raise HTTPException(status_code=409, detail=SHEET_MARGIN_LOCKED)
+    if "price" in changes and sheet_priced:
         current = float(db_product.price) if db_product.price is not None else None
         new = changes["price"]
         # The full edit form re-sends the unchanged price: only a real change is refused.
@@ -1055,11 +1100,50 @@ def update_product_online_sale(
     user: dict = Depends(verify_google_token),
 ):
     db_product = _live_product_or_404(product_id, db)
-    # Replace the whole object (a new dict, so SQLAlchemy sees the JSON change).
+    # Replace the whole object (a new dict, so SQLAlchemy sees the JSON change),
+    # but keep the «Confirmar precio» answer: it belongs to a price, not to these
+    # settings.
+    confirmed = (db_product.online_sale or {}).get("confirmed_price")
     db_product.online_sale = {
         **online_sale.model_dump(),
+        **({"confirmed_price": confirmed} if confirmed is not None else {}),
         "updated_by": (user or {}).get("email"),
         "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+    db.commit()
+    db.refresh(db_product)
+    return {"id": db_product.id, "online_sale": db_product.online_sale}
+
+
+class ConfirmPrice(BaseModel):
+    price: float
+
+
+# PUT /products/{product_id}/confirm-price - «Confirmar precio»: the store sync
+# holds a price more than 5x away from the published one until someone says yes
+# to that exact price (online_sale.confirmed_price). A later price needs its own.
+@router.put("/{product_id}/confirm-price")
+def confirm_product_price(
+    product_id: int,
+    body: ConfirmPrice,
+    db: Session = Depends(get_db),
+    user: dict = Depends(verify_google_token),
+):
+    db_product = _live_product_or_404(product_id, db)
+    if not db_product.online_sale:
+        raise HTTPException(
+            status_code=409, detail="Primero prende «Vender en línea» en este producto."
+        )
+    current = float(db_product.price) if db_product.price is not None else None
+    if current is None or abs(current - body.price) >= 0.005:
+        raise HTTPException(
+            status_code=409,
+            detail="El precio cambió desde que abriste la página. Recárgala y revísalo.",
+        )
+    db_product.online_sale = {
+        **db_product.online_sale,
+        "confirmed_price": current,
+        "confirmed_by": (user or {}).get("email"),
     }
     db.commit()
     db.refresh(db_product)

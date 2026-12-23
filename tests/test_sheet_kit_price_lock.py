@@ -166,3 +166,19 @@ def test_normal_products_and_archived_links_keep_free_prices():
         client.put(f"/products/{OLD_LINK_ID}", json={"price": 1200}).status_code == 200
     )
     assert _price(OLD_LINK_ID) == 1200
+
+
+def test_kit_margin_is_refused_but_the_unchanged_one_saves():
+    db = TestingSession()
+    db.get(Product, KIT_ID).default_margin = Decimal("0.3000")
+    db.commit()
+    db.close()
+    r = client.put(f"/products/{KIT_ID}", json={"default_margin": 0.15})
+    assert r.status_code == 409
+    assert "30%" in r.json()["detail"]
+    assert client.put(f"/products/{KIT_ID}", json={"default_margin": 0.3}).json()[
+        "success"
+    ]
+    assert client.put(f"/products/{PLAIN_ID}", json={"default_margin": 0.15}).json()[
+        "success"
+    ]
