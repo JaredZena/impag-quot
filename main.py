@@ -53,6 +53,7 @@ from routes.task_users import router as task_users_router
 from routes.tasks_mgmt import router as tasks_mgmt_router
 from routes.tools import router as tools_router
 from routes.finance import router as finance_router
+from routes.online_prices import router as online_prices_router
 from routes.hoy import router as hoy_router
 from routes.panel import router as panel_router
 from routes.guias import router as guias_router
@@ -208,6 +209,7 @@ app.include_router(sales_router)
 app.include_router(pos_router)
 app.include_router(tools_router)
 app.include_router(finance_router)
+app.include_router(online_prices_router)
 app.include_router(hoy_router)
 app.include_router(panel_router)
 app.include_router(guias_router)
