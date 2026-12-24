@@ -1,0 +1,56 @@
+#!/bin/bash
+# Deploys the backend on a push to main: tests, then a Docker image built from
+# the commit being pushed (never from the working folder), then ECR. App Runner
+# picks up the new image by itself.
+#
+# Turn it on in a fresh clone with: git config core.hooksPath .githooks
+set -euo pipefail
+
+REGISTRY="442421142418.dkr.ecr.us-east-1.amazonaws.com"
+ECR_URI="$REGISTRY/impag-quot"
+REGION="us-east-1"
+PY="${IMPAG_PYTHON:-venv/bin/python}"
+
+cd "$(git rev-parse --show-toplevel)"
+
+sha=""
+remote_sha=""
+while read -r _local_ref lsha rref rsha; do
+  if [ "$rref" = "refs/heads/main" ]; then sha="$lsha"; remote_sha="$rsha"; fi
+done
+if [ -z "$sha" ] || [[ "$sha" =~ ^0+$ ]]; then
+  echo "pre-push: not a push to main, nothing to deploy."
+  exit 0
+fi
+# Git would reject this push, but only after the image is already live.
+if ! [[ "$remote_sha" =~ ^0+$ ]] && ! git merge-base --is-ancestor "$remote_sha" "$sha" 2>/dev/null; then
+  echo "pre-push: main moved on GitHub. Run: git pull --rebase --autostash" >&2
+  exit 1
+fi
+
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+mkdir "$work/src" "$work/logs"
+git archive "$sha" | tar -x -C "$work/src"
+[ -x "$PY" ] || { echo "pre-push: no Python at $PY (set IMPAG_PYTHON)" >&2; exit 1; }
+PY="$(cd "$(dirname "$PY")" && pwd)/$(basename "$PY")"
+
+echo "▶ Testing $(git rev-parse --short "$sha")..."
+# One process per file: they each build their own database and app.
+export PY LOGS="$work/logs"
+if ! (cd "$work/src" && ls tests/test_*.py | xargs -P 6 -I{} sh -c \
+  '"$PY" -m pytest -q "$1" > "$LOGS/$(basename "$1").log" 2>&1 || { echo "FAILED $1"; exit 1; }' _ {}); then
+  grep -hE "^(FAILED|ERROR|E  )" "$work"/logs/*.log | head -40 >&2 || true
+  echo "pre-push: tests failed, nothing was deployed." >&2
+  exit 1
+fi
+
+echo "▶ Building linux/amd64 image..."
+docker buildx build --platform linux/amd64 --label "commit=$sha" -t impag-quot-amd64 "$work/src" --quiet
+
+echo "▶ Pushing image to ECR..."
+aws ecr get-login-password --region "$REGION" | docker login --username AWS --password-stdin "$REGISTRY" >/dev/null 2>&1
+docker tag impag-quot-amd64:latest "$ECR_URI:latest"
+docker push "$ECR_URI:latest" --quiet
+
+echo "✅ Image pushed. App Runner deploys in ~3 min: https://jviqbiahqd.us-east-1.awsapprunner.com"

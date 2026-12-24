@@ -1117,11 +1117,22 @@ def update_product_online_sale(
 
 class ConfirmPrice(BaseModel):
     price: float
+    # What the price is for. Optional only so an admin tab opened before
+    # 2026-12-24 gets told to reload instead of a bare 422.
+    unit_label: Optional[
+        Annotated[
+            str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)
+        ]
+    ] = None
+    min_qty: Optional[int] = Field(default=None, ge=1, le=9999)
+    max_qty: Optional[int] = Field(default=None, ge=1, le=9999)
 
 
 # PUT /products/{product_id}/confirm-price - «Confirmar precio»: the store sync
 # holds a price more than 5x away from the published one until someone says yes
 # to that exact price (online_sale.confirmed_price). A later price needs its own.
+# The yes includes the unit: a jump that big is usually a box or roll price on a
+# page that sells by the piece or metre (8 of the 9 held on 2026-12-24).
 @router.put("/{product_id}/confirm-price")
 def confirm_product_price(
     product_id: int,
@@ -1140,10 +1151,29 @@ def confirm_product_price(
             status_code=409,
             detail="El precio cambió desde que abriste la página. Recárgala y revísalo.",
         )
+    if body.unit_label is None:
+        raise HTTPException(
+            status_code=409,
+            detail="Recarga la página: ahora se elige si el precio es por pieza, caja o rollo antes de confirmarlo.",
+        )
+    sale = db_product.online_sale
+    min_qty = body.min_qty if body.min_qty is not None else sale.get("min_qty")
+    max_qty = body.max_qty if body.max_qty is not None else sale.get("max_qty")
+    if min_qty is not None and max_qty is not None and min_qty > max_qty:
+        raise HTTPException(
+            status_code=400,
+            detail="La cantidad mínima no puede ser mayor que la máxima.",
+        )
+    email = (user or {}).get("email")
     db_product.online_sale = {
-        **db_product.online_sale,
+        **sale,
+        "unit_label": body.unit_label,
+        "min_qty": min_qty,
+        "max_qty": max_qty,
         "confirmed_price": current,
-        "confirmed_by": (user or {}).get("email"),
+        "confirmed_by": email,
+        "updated_by": email,
+        "updated_at": datetime.now(timezone.utc).isoformat(),
     }
     db.commit()
     db.refresh(db_product)

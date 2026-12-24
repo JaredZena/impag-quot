@@ -104,13 +104,21 @@ def test_name_at_the_limit_saves():
     assert client.post("/products", json=new).json()["success"] is True
 
 
-def test_confirm_price_keeps_the_settings_and_survives_a_settings_save():
-    r = client.put(f"/products/{ON_ID}/confirm-price", json={"price": 1250})
+def test_confirm_price_sets_the_unit_and_survives_a_settings_save():
+    r = client.put(
+        f"/products/{ON_ID}/confirm-price",
+        json={"price": 1250, "unit_label": " rollo de 10 kg ", "max_qty": 20},
+    )
     assert r.status_code == 200
-    assert r.json()["online_sale"] == {
+    sale = r.json()["online_sale"]
+    assert sale.pop("updated_at")
+    assert sale == {
         **SALE,
+        "unit_label": "rollo de 10 kg",
+        "max_qty": 20,
         "confirmed_price": 1250.0,
         "confirmed_by": "h@example.com",
+        "updated_by": "h@example.com",
     }
     saved = client.put(
         f"/products/{ON_ID}/online-sale", json={**SALE, "max_qty": 9}
@@ -126,3 +134,17 @@ def test_confirm_price_refuses_a_stale_price_and_an_off_product():
     assert "Vender en línea" in off.json()["detail"]
     missing = client.put("/products/999999/confirm-price", json={"price": 1})
     assert missing.status_code == 404
+
+
+def test_confirm_price_needs_a_unit_and_sane_quantities():
+    url = f"/products/{ON_ID}/confirm-price"
+    before = client.get(f"/products/{ON_ID}").json().get("online_sale")
+    old_tab = client.put(url, json={"price": 1250})
+    assert old_tab.status_code == 409
+    assert "Recarga" in old_tab.json()["detail"]
+    assert client.put(url, json={"price": 1250, "unit_label": "  "}).status_code == 422
+    swapped = client.put(
+        url, json={"price": 1250, "unit_label": "caja", "min_qty": 9, "max_qty": 2}
+    )
+    assert swapped.status_code == 400
+    assert client.get(f"/products/{ON_ID}").json().get("online_sale") == before

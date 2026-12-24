@@ -1,64 +1,64 @@
 """
-Unit tests for /save endpoint
-Tests external_id lookup efficiency
+Unit tests for POST /social/save: it updates the post with that external_id
+instead of adding another. Hermetic SQLite, no network, no LLM.
 """
 
-import pytest
+import asyncio
 from datetime import date
-from routes.social import save_social_post, SocialPostSaveRequest
-from models import SocialPost
+
+import pytest
+from fastapi import HTTPException
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+from models import Base, SocialPost
+from routes.social import SocialPostSaveRequest, save_social_post
+
+USER = {"email": "h@example.com"}
 
 
-def test_save_uses_external_id_lookup(db_session, auth_user):
-    """Test that /save uses indexed external_id lookup instead of O(n) scan"""
-    # Create a post with external_id
+@pytest.fixture
+def db(tmp_path):
+    engine = create_engine(f"sqlite:///{tmp_path / 'social.db'}")
+    Base.metadata.create_all(bind=engine)
+    session = sessionmaker(bind=engine)()
+    yield session
+    session.close()
+
+
+def save(db, **fields):
+    payload = SocialPostSaveRequest(date_for=str(date.today()), **fields)
+    return asyncio.run(save_social_post(payload, db, USER))
+
+
+TOPIC = "Se tapan los goteros → Filtro de anillos"
+
+
+def test_save_updates_the_post_with_that_external_id(db):
     post = SocialPost(
         date_for=date.today(),
         caption="Test",
+        topic=TOPIC,
+        topic_hash="x",
         external_id="test-123",
-        formatted_content={"id": "test-123"}
+        formatted_content={"id": "test-123"},
     )
-    db_session.add(post)
-    db_session.commit()
-    
-    # Try to save with same external_id
-    payload = SocialPostSaveRequest(
-        date_for=str(date.today()),
-        caption="Updated",
-        formatted_content={"id": "test-123"}
-    )
-    
-    # This should find the existing post by external_id (indexed lookup)
-    # Not by scanning all posts
-    result = await save_social_post(payload, db_session, auth_user)
-    
-    assert result["updated"] == True
-    assert result["id"] == post.id
-    
-    # Verify the post was updated, not duplicated
-    count = db_session.query(SocialPost).filter(SocialPost.external_id == "test-123").count()
-    assert count == 1
+    db.add(post)
+    db.commit()
+
+    save(db, caption="Updated", topic=TOPIC, formatted_content={"id": "test-123"})
+
+    posts = db.query(SocialPost).filter(SocialPost.external_id == "test-123").all()
+    assert [(p.id, p.caption) for p in posts] == [(post.id, "Updated")]
 
 
-def test_save_creates_external_id_on_new_post(db_session, auth_user):
-    """Test that new posts get external_id set from formatted_content.id"""
-    payload = SocialPostSaveRequest(
-        date_for=str(date.today()),
-        caption="New post",
-        formatted_content={"id": "new-456"}
-    )
-    
-    result = await save_social_post(payload, db_session, auth_user)
-    
-    assert result["updated"] == False
-    assert result["id"] is not None
-    
-    # Verify external_id was set
-    saved_post = db_session.query(SocialPost).filter(SocialPost.id == result["id"]).first()
-    assert saved_post.external_id == "new-456"
+def test_save_sets_external_id_on_a_new_post(db):
+    save(db, caption="New post", topic=TOPIC, formatted_content={"id": "new-456"})
+    saved = db.query(SocialPost).filter(SocialPost.external_id == "new-456").one()
+    assert saved.caption == "New post"
 
 
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])
-
-
+def test_save_needs_a_topic(db):
+    with pytest.raises(HTTPException) as e:
+        save(db, caption="Sin tema", topic="", formatted_content={"id": "x"})
+    assert e.value.status_code == 400

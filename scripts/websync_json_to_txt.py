@@ -10,8 +10,11 @@ Output:
     <staging_dir>/<Chat Name>/_chat.txt
     with lines: [14/07/26, 22:16] Sender: text
 
-Timestamps are epoch ms interpreted in local time — same clock the browser
-used to parse them, so round-tripping is exact at minute precision.
+Timestamps are epoch ms (the browser parses WhatsApp Web's wall-clock in its
+own timezone, so the instant is exact). They are written in IMPAG's timezone
+(Durango, UTC-6), the clock the business phone's zip exports use, so web-synced
+and exported messages hash identically even when this Mac is elsewhere
+(e.g. CDT, which put every message 1 h off on 2026-10-24).
 
 Usage: python scripts/websync_json_to_txt.py <staging_dir> <chat1.json> [chat2.json ...]
 """
@@ -20,6 +23,9 @@ import os
 import re
 import sys
 from datetime import datetime
+from zoneinfo import ZoneInfo
+
+IMPAG_TZ = ZoneInfo("America/Mexico_City")
 
 
 def sanitize_dirname(name: str) -> str:
@@ -56,7 +62,7 @@ def main():
 
             lines = []
             for m in msgs:
-                dt = datetime.fromtimestamp(m["ts"] / 1000)
+                dt = datetime.fromtimestamp(m["ts"] / 1000, IMPAG_TZ)
                 # 24h format, no seconds — parser fmt "%d/%m/%y %H:%M"
                 lines.append(f"[{dt.strftime('%d/%m/%y, %H:%M')}] {m['sender']}: {m['text']}")
 

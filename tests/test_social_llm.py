@@ -5,7 +5,7 @@ Tests JSON parsing retry logic
 
 import pytest
 from routes.social_llm import parse_json_with_retry, clean_json_text
-from routes.social_llm import StrategyResponse, ContentResponse
+from routes.social_llm import ViralAngleResponse, ContentResponse
 import json
 
 
@@ -22,16 +22,16 @@ def test_clean_json_text_removes_markdown():
 
 def test_parse_json_with_retry_valid_json():
     """Test that valid JSON is parsed correctly"""
-    valid_json = '{"problem_identified": "test", "topic": "test", "post_type": "Infografías", "channel": "fb-post", "preferred_category": "", "search_needed": true, "search_keywords": ""}'
+    valid_json = '{"hook_type": "loss", "primary_trigger": "fear", "hook_sentence": "Se te va el agua", "visual_concept": "Tanque", "curiosity_gap": "Por que"}'
     
     # Mock client (would need proper mocking in real test)
     # For now, just test the clean_json_text part
     cleaned = clean_json_text(valid_json)
     data = json.loads(cleaned)
-    validated = StrategyResponse(**data)
+    validated = ViralAngleResponse(**data)
     
-    assert validated.topic == "test"
-    assert validated.post_type == "Infografías"
+    assert validated.hook_type == "loss"
+    assert validated.hook_sentence == "Se te va el agua"
 
 
 def test_parse_json_with_retry_invalid_json_raises():

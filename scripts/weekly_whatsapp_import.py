@@ -6,6 +6,8 @@ Usage:
     python scripts/weekly_whatsapp_import.py /path/to/export1.zip [/path/to/export2.zip ...]
     python scripts/weekly_whatsapp_import.py ~/Downloads/WhatsApp*.zip
     python scripts/weekly_whatsapp_import.py /path/to/folder/   (processes all .zip and .txt files)
+    python scripts/weekly_whatsapp_import.py --docs-only personal_chat.zip
+        (attached documents only: the conversation text, photos and videos are not imported)
 
 Accepts:
     - One or more .zip files (WhatsApp "Export with media")
@@ -75,6 +77,7 @@ FREE_DOC_TYPES = {
     "application/xml",
     "text/plain",
 }
+DOC_EXT = {".pdf", ".doc", ".docx", ".xls", ".xlsx", ".xml", ".csv", ".pptx", ".txt"}
 PREFIX_RE = re.compile(r"^-?\d+-(.+)$")
 
 
@@ -103,8 +106,12 @@ def _detect_subtype(chat_name: str, participants: list) -> str:
 
 
 def process_single_file(file_path: str, file_index: int = 1, total_files: int = 1,
-                        chat_name_override: str = None, sweep_pending: bool = True):
+                        chat_name_override: str = None, sweep_pending: bool = True,
+                        docs_only: bool = False):
     """Process a single .zip or .txt WhatsApp export.
+
+    docs_only: import only the attached documents (DOC_EXT), not the
+    conversation text, photos or videos — for personal chats.
 
     sweep_pending: steps 5-6 process ALL pending whatsapp-import documents/images
     in the DB, not just this file's — set False for text-only imports (web sync)
@@ -175,8 +182,11 @@ def process_single_file(file_path: str, file_index: int = 1, total_files: int = 
         chat_txt_name = filename
         chat_name = chat_name_override or _detect_chat_name(filename, filename)
 
+    if docs_only:
+        media_entries = [e for e in media_entries if e[2] in DOC_EXT]
+
     print(f"  Chat: {chat_name}")
-    print(f"  Media files: {len(media_entries)}")
+    print(f"  Media files: {len(media_entries)}{' (documents only)' if docs_only else ''}")
     print(f"  [{time.time() - t0:.1f}s]\n", flush=True)
 
     # ── Step 2: Parse & deduplicate ──────────────────────────────
@@ -218,6 +228,9 @@ def process_single_file(file_path: str, file_index: int = 1, total_files: int = 
     print(f"  New messages: {len(new_messages)}")
     print(f"  Participants: {', '.join(participants[:5])}{'...' if len(participants) > 5 else ''}")
     print(f"  Type: {subtype}")
+    if docs_only:
+        new_messages = []
+        print("  Conversation not imported (--docs-only)")
     print(f"  [{time.time() - t0:.1f}s]\n", flush=True)
 
     if not new_messages and not media_entries:
@@ -494,9 +507,13 @@ def main():
         print("  python scripts/weekly_whatsapp_import.py chat1.zip chat2.zip chat3.txt")
         sys.exit(1)
 
+    args = sys.argv[1:]
+    docs_only = "--docs-only" in args
+    args = [a for a in args if a != "--docs-only"]
+
     # Collect all input files
     input_files = []
-    for arg in sys.argv[1:]:
+    for arg in args:
         if os.path.isdir(arg):
             input_files.extend(sorted(glob.glob(os.path.join(arg, "*.zip"))))
             input_files.extend(sorted(glob.glob(os.path.join(arg, "*.txt"))))
@@ -526,7 +543,7 @@ def main():
 
     t_total = time.time()
     for i, fp in enumerate(input_files, 1):
-        process_single_file(fp, i, len(input_files))
+        process_single_file(fp, i, len(input_files), docs_only=docs_only)
 
     elapsed = time.time() - t_total
     print(f"\n{'=' * 60}")

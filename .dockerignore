@@ -64,9 +64,15 @@ conftest.py
 logs/
 
 # Development files
-.env.example
-.env.local
-.env.development
+# Settings live in App Runner. Never in the image.
+.env
+.env.*
+*.pem
+*.key
+.githooks/
+.ruff_cache/
+*.db
+*.sh
 
 # Jupyter notebooks
 *.ipynb
