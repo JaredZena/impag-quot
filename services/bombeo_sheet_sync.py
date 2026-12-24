@@ -19,8 +19,8 @@ Layout:
     (=+H132/(1-H133)) is followed to the subtotal it marks up, so the cost
     never carries the block's own margin.
 
-Each kit becomes a KIT product sold on todoparaelcampo.com.mx at a fixed 30%
-margin on the sale price (cost / (1 - 0.30)); its cost lives in a VDE
+Each kit becomes a KIT product sold on todoparaelcampo.com.mx at a fixed 25%
+margin on the sale price (cost / (1 - 0.25)), the "% Ganancia" of every block; its cost lives in a VDE
 supplier_product linked to it. Ownership: rows written here are tagged
 supplier_sku = "gsheet:vde:<code>" (parts) or "gsheet:kit:<pump code>"
 (kits); the sync only ever touches its own rows and the products they link
@@ -62,7 +62,9 @@ COTIZADOR_TAB = "Cotizador Bombeo Solar Agricola"
 
 SUPPLIER_ID = 37  # Villarreal Division Equipos (VDE)
 CATEGORY_ID = 7  # Equipos de Bombeo
-KIT_MARGIN = Decimal("0.30")  # owner's call 2026-10-03 for online sale
+# Same as the sheet's "% Ganancia" (25% on all 18 kits), so the store and the
+# sheet show one price. Owner's call 2026-12-23; it was 0.30 from 2026-10-03.
+KIT_MARGIN = Decimal("0.25")
 PART_PREFIX = "gsheet:vde:"
 KIT_PREFIX = "gsheet:kit:"
 SYNC_USER = "sync:bombeo-sheet"

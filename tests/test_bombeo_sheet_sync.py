@@ -160,7 +160,7 @@ def test_kit_cost_is_the_subtotal_never_the_sale_price():
     by_pump = {k.pump_code: k for k in kits}
     assert set(by_pump) == {"KOLOS3-47-40-4", "KOLOS-AP550X-48"}
     # Cotizador points at "Precio De Venta" (+25%); the sync follows it back
-    # to the =SUM subtotal so the 30% margin is not stacked on top.
+    # to the =SUM subtotal so the 25% margin is not stacked on top.
     assert by_pump["KOLOS-AP550X-48"].cost == Decimal("3910.40")
     assert by_pump["KOLOS-AP550X-48"].block_cell == "H12"
     assert any("3 HP-110M" in s and "sin precio" in s for s in skipped)
@@ -180,9 +180,9 @@ def test_kit_identity_is_the_pump_not_the_first_line():
     assert kit.shipping["direct"] == Decimal("0")
 
 
-def test_kit_price_is_thirty_percent_on_sale_price():
-    assert kit_price(Decimal("7000")) == Decimal("10000.00")
-    assert kit_price(Decimal("40521.98")) == Decimal("57888.54")
+def test_kit_price_is_twenty_five_percent_on_sale_price():
+    assert kit_price(Decimal("7500")) == Decimal("10000.00")
+    assert kit_price(Decimal("25128.38")) == Decimal("33504.51")
 
 
 def test_kit_cost_counts_every_line_even_when_the_sheet_sum_skips_one():

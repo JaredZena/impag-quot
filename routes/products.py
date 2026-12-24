@@ -27,18 +27,18 @@ router = APIRouter(
 
 
 # Bombeo kits synced from JD's sheet (services/bombeo_sheet_sync.py): every
-# publish rewrites their Product.price to the sheet cost ÷ (1 − 0.30), so a hand
+# publish rewrites their Product.price to the sheet cost ÷ (1 − 0.25), so a hand
 # edit in the admin is silently lost a day later (Hernán, 12-08). The admin shows
 # these prices read-only and PUT refuses to change them.
 SHEET_KIT_PREFIX = "gsheet:kit:"
 SHEET_PRICE_LOCKED = (
     "El precio de este kit de bombeo viene de la hoja de JD «Plantillas Villarreal "
-    "Division Equipos» (costo ÷ 0.70) y se vuelve a poner cada vez que se publica. "
+    "Division Equipos» (costo ÷ 0.75) y se vuelve a poner cada vez que se publica. "
     "Cámbialo en la hoja; si el costo de la hoja está mal, avísale a JD."
 )
 
 SHEET_MARGIN_LOCKED = (
-    "El margen de este kit de bombeo es fijo: 30% (costo de la hoja de JD ÷ 0.70) y "
+    "El margen de este kit de bombeo es fijo: 25% (costo de la hoja de JD ÷ 0.75) y "
     "se vuelve a poner cada vez que se publica."
 )
 
