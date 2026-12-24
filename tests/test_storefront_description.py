@@ -104,3 +104,15 @@ def test_too_long_text_is_rejected(product):
         json={"storefront_description": "x" * (products_routes.STOREFRONT_DESCRIPTION_MAX + 1)},
     )
     assert res.status_code == 422
+
+
+def test_pasted_markdown_is_saved_in_the_page_format(product):
+    text = "## ✅ Beneficios\n✔ Resistente\n**Material:** PET"
+    res = client.put(f"/products/{product}", json={"storefront_description": text})
+    expected = "✅ Beneficios:\n✔ Resistente\nMaterial: PET"
+    assert res.json()["data"]["storefront_description"] == expected
+    # «Nueva página» starts from the product's own description, same rules;
+    # the product keeps what was typed.
+    client.put(f"/products/{product}", json={"description": text})
+    assert _feed_row(product)["description"] == expected
+    assert client.get(f"/products/{product}").json()["data"]["description"] == text

@@ -9,9 +9,9 @@ from pydantic import (
     field_validator,
     model_validator,
 )
-import re
 from datetime import datetime, timezone
 from models import get_db, Product, Supplier, SupplierProduct, ProductUnit
+from services.store_text import normalize_store_text
 from services.price_calculator import (
     enrich_products_with_calculated_prices,
     get_product_display_price,
@@ -150,11 +150,10 @@ class ProductUpdate(BaseModel):
 
 def store_description(value: str) -> Optional[str]:
     """Normalize the "Especificaciones en la página" text: spaces collapsed
-    inside each line, at most one blank line in a row. Blank clears it so the
+    inside each line, at most one blank line in a row, pasted Markdown and
+    headings without a colon put in the page's format. Blank clears it so the
     page keeps its own description."""
-    lines = [" ".join(line.split()) for line in value.splitlines()]
-    text = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
-    return text or None
+    return normalize_store_text(value) or None
 
 
 # "Vender en línea" switch for todoparaelcampo.com.mx. The storefront sync

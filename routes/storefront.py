@@ -43,6 +43,7 @@ from models import (
     StorefrontPageVisibility,
     get_db,
 )
+from services.store_text import normalize_store_text
 from services.price_calculator import (
     calculate_product_price_with_currency,
     get_lowest_supplier_cost_with_currency,
@@ -56,6 +57,7 @@ router = APIRouter(prefix="/storefront", tags=["storefront"])
 GITHUB_API_BASE = "https://api.github.com"
 GITHUB_STOREFRONT_REPO = "JaredZena/todoparaelcampo-storefront"
 GITHUB_TIMEOUT_SECONDS = 15
+STORE_URL = "https://www.todoparaelcampo.com.mx"
 
 
 def _github_headers(token: str) -> dict:
@@ -140,7 +142,7 @@ def get_storefront_products(
                 "storefront_description": p.storefront_description,
                 # The product's own description: the first text of a page made
                 # with «Nueva página» when storefront_description is empty.
-                "description": p.description,
+                "description": normalize_store_text(p.description or "") or None,
                 "sku": p.sku,
                 # Manual price if set, else the cached calculated fallback —
                 # identical to legacy GET /products.
@@ -215,6 +217,38 @@ def trigger_storefront_publish(user: dict = Depends(verify_google_token)):
     return {"status": "dispatched"}
 
 
+def _published_run(url: str, **kwargs) -> int | None:
+    """run_id in a copy of public/publish.json, or None when it can't be read."""
+    try:
+        resp = requests.get(url, timeout=GITHUB_TIMEOUT_SECONDS, **kwargs)
+        run_id = resp.json().get("run_id") if resp.status_code == 200 else None
+    except (requests.RequestException, ValueError, AttributeError):
+        return None
+    return run_id if isinstance(run_id, int) else None
+
+
+def _site_state(run_id, token: str) -> str | None:
+    """Whether a finished run is what customers see. The run ends when it pushes
+    its commit; the store still has to build it (~30-60 s). Every run that
+    changes something writes its id to public/publish.json, and ids only grow.
+
+    'live', 'deploying', 'unchanged' (the run had nothing to push), or None when
+    it can't be told."""
+    if not isinstance(run_id, int):
+        return None
+    pushed = _published_run(
+        f"{GITHUB_API_BASE}/repos/{GITHUB_STOREFRONT_REPO}/contents/public/publish.json",
+        params={"ref": "main"},
+        headers={**_github_headers(token), "Accept": "application/vnd.github.raw+json"},
+    )
+    if pushed is None:
+        return None
+    if pushed < run_id:
+        return "unchanged"
+    live = _published_run(f"{STORE_URL}/publish.json", params={"run": run_id})
+    return "live" if live is not None and live >= run_id else "deploying"
+
+
 @router.get("/publish-status")
 def get_storefront_publish_status(user: dict = Depends(verify_google_token)):
     """Latest run of the publish-prices workflow in the storefront repo."""
@@ -228,6 +262,7 @@ def get_storefront_publish_status(user: dict = Depends(verify_google_token)):
         "conclusion": None,
         "created_at": None,
         "html_url": None,
+        "site": None,
     }
 
     try:
@@ -261,7 +296,9 @@ def get_storefront_publish_status(user: dict = Depends(verify_google_token)):
         return no_runs
 
     run = runs[0]
+    done = run.get("status") == "completed" and run.get("conclusion") == "success"
     return {
+        "site": _site_state(run.get("id"), token) if done else None,
         "configured": True,
         "status": run.get("status"),
         "conclusion": run.get("conclusion"),
