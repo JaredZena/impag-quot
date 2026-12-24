@@ -24,6 +24,10 @@ import pytest
 _tmpdir = tempfile.mkdtemp(prefix="impag_quot_tests_")
 os.environ["DATABASE_URL"] = f"sqlite:///{os.path.join(_tmpdir, 'test.db')}"
 os.environ["DISABLE_AUTH"] = "true"
+# Clients are built at import time and need some key. A fake one, always: a test
+# must never spend on (or need) the real keys, wherever it runs.
+for _key in ("OPENAI_API_KEY", "CLAUDE_API_KEY", "ANTHROPIC_API_KEY", "PINECONE_API_KEY"):
+    os.environ[_key] = "test-not-a-real-key"
 os.environ.setdefault("ALLOWED_EMAILS", "dev@local.test")
 
 assert os.environ["DATABASE_URL"].startswith("sqlite"), "tests must run on sqlite"
