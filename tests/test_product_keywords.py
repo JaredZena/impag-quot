@@ -1,6 +1,12 @@
 import os
+import sys
+from types import SimpleNamespace
 
 os.environ.setdefault("ALEMBIC_RUNNING", "1")
+# The real module calls Pinecone when it is imported.
+sys.modules.setdefault(
+    "rag_system_moved.pinecone_setup", SimpleNamespace(index=None)
+)
 
 from rag_system_moved.rag_system import _query_keywords
 
