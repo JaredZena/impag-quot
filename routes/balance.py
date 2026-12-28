@@ -6,6 +6,7 @@ from pydantic import BaseModel
 from datetime import datetime
 from decimal import Decimal
 from models import get_db, Balance, BalanceItem, Product, Supplier, SupplierProduct
+from services.price_calculator import to_mxn
 from auth import verify_google_token
 
 router = APIRouter(prefix="/balance", tags=["balance"], dependencies=[Depends(verify_google_token)])
@@ -437,7 +438,8 @@ def compare_product_suppliers(product_id: int, db: Session = Depends(get_db)):
         joinedload(SupplierProduct.supplier)
     ).filter(
         SupplierProduct.product_id == product_id,
-        SupplierProduct.is_active == True
+        SupplierProduct.is_active == True,
+        SupplierProduct.archived_at.is_(None)
     ).all()
     
     if not supplier_products:
@@ -457,12 +459,18 @@ def compare_product_suppliers(product_id: int, db: Session = Depends(get_db)):
                 (sp.shipping_stage4_cost or 0)
             )
         
-        total_unit_cost = float(sp.cost or 0) + total_shipping
+        # Suppliers are compared, and copied into the balance, in pesos.
+        unit_cost = to_mxn(sp.cost, sp.currency)
+        if unit_cost is None:
+            continue
+        unit_cost = float(unit_cost)
+        total_shipping = float(to_mxn(total_shipping, sp.currency))
+        total_unit_cost = unit_cost + total_shipping
         
         suppliers_info.append({
             "supplier_id": sp.supplier_id,
             "supplier_name": sp.supplier.name,
-            "unit_cost": float(sp.cost or 0),
+            "unit_cost": unit_cost,
             "shipping_cost": total_shipping,
             "total_unit_cost": total_unit_cost,
             "shipping_method": sp.shipping_method,

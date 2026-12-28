@@ -49,6 +49,7 @@ from models import (
     get_db,
 )
 from services.exchange_rate_service import exchange_rate_service
+from services.price_calculator import usd_calculated_prices
 
 # NO router-level auth: every endpoint takes its own Depends(verify_google_token)
 # because created_by needs the user's email.
@@ -203,6 +204,7 @@ def _cost_snapshot_map(db: Session, product_ids: list[int]) -> dict[int, dict]:
         .filter(
             SupplierProduct.product_id.in_(product_ids),
             SupplierProduct.is_active.is_(True),
+            SupplierProduct.archived_at.is_(None),
             SupplierProduct.cost.isnot(None),
             SupplierProduct.cost > 0,
         )
@@ -510,48 +512,15 @@ def search_pos_products(
         )
     rows = query.order_by(Product.name.asc()).limit(limit).all()
 
-    # Effective selling price = price ?? calculated_price (same fallback as
-    # routes/storefront.py). Currency kept cheap AND correct: a manual price
-    # is MXN by convention; calculated prices inherit the currency of the
-    # cheapest active supplier (USD products must NOT be prefilled by the
-    # register). One batched query for the whole page — this endpoint fires
-    # per keystroke, no per-row supplier lookups.
-    calc_ids = [
-        p.id for p in rows if p.price is None and p.calculated_price is not None
-    ]
-    currency_by_product: dict[int, str] = {}
-    if calc_ids:
-        shipping = _supplier_shipping_case()
-        supplier_rows = (
-            db.query(
-                SupplierProduct.product_id,
-                SupplierProduct.currency,
-                (SupplierProduct.cost + shipping).label("total_cost"),
-            )
-            .filter(
-                SupplierProduct.product_id.in_(calc_ids),
-                SupplierProduct.is_active.is_(True),
-                SupplierProduct.cost.isnot(None),
-                SupplierProduct.cost > 0,
-            )
-            .order_by(
-                SupplierProduct.product_id, (SupplierProduct.cost + shipping).asc()
-            )
-            .all()
-        )
-        for product_id, currency_code, _cost in supplier_rows:
-            # first row per product = cheapest supplier (query is ordered)
-            currency_by_product.setdefault(product_id, currency_code or "MXN")
+    # Effective selling price = price ?? calculated_price, always in pesos (same
+    # as routes/storefront.py). One batched query for the whole page — this
+    # endpoint fires per keystroke, no per-row supplier lookups.
+    usd_prices = usd_calculated_prices(db, [p for p in rows if p.price is None])
 
     items = []
     for p in rows:
-        price = p.price if p.price is not None else p.calculated_price
-        if p.price is not None:
-            currency = "MXN"
-        elif p.calculated_price is not None:
-            currency = currency_by_product.get(p.id, "MXN")
-        else:
-            currency = None
+        price = p.price if p.price is not None else usd_prices.get(p.id, p.calculated_price)
+        currency = "MXN" if price is not None else None
         items.append(
             {
                 "id": p.id,

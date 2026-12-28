@@ -1,309 +1,95 @@
 """
-Price calculation service for products with default margin
+Calculated prices (cost ÷ (1 − margin)), always in Mexican pesos.
+
+A supplier cost can be in dollars (SupplierProduct.currency). Every price the
+app shows, quotes or publishes is in pesos, so the cost and its freight are
+converted at today's rate before anything is compared or calculated.
+
+product.calculated_price is filled by a database trigger that knows nothing
+about currencies: for a product with a dollar cost read it through
+usd_calculated_prices().
 """
 
 from decimal import Decimal
-from typing import List, Optional, Dict, Any
+from typing import Optional
+
 from sqlalchemy.orm import Session
+
 from models import Product, SupplierProduct
-from sqlalchemy import and_
+from services.exchange_rate_service import exchange_rate_service
 
 
-def calculate_price_with_margin(cost: Decimal, margin: Decimal) -> Decimal:
-    """
-    Calculate price from cost and margin percentage
-    
-    Args:
-        cost: The supplier cost
-        margin: The margin as a decimal (0.25 = 25%)
-    
-    Returns:
-        The calculated price rounded to 2 decimal places
-    """
-    if not cost or not margin:
+def to_mxn(amount, currency: Optional[str]) -> Optional[Decimal]:
+    """`amount` in pesos; None when there is no dollar rate, because a dollar
+    amount passed off as pesos is a price about 20 times too low."""
+    value = Decimal(str(amount or 0))
+    if (currency or "MXN").upper() != "USD":
+        return value
+    rate = exchange_rate_service.get_exchange_rate("USD", "MXN")
+    return value * Decimal(str(rate)) if rate else None
+
+
+def calculate_price_with_margin(cost: Decimal, margin: Decimal) -> Optional[Decimal]:
+    """Price = cost ÷ (1 − margin): 100 at 25% is 133.33, and the profit is 25%
+    of the price."""
+    if not cost or not margin or margin >= 1:
         return None
-    
-    # Price = Cost / (1 - margin)
-    # This ensures the margin is applied correctly
-    # Example: cost=100, margin=0.25 -> price = 100 / 0.75 = 133.33
-    # Profit = 133.33 - 100 = 33.33 (25% of final price)
-    return round(cost / (Decimal('1') - margin), 2)
+    return round(cost / (Decimal("1") - margin), 2)
+
+
+def _supplier_costs(db: Session, product_ids: list[int]) -> dict[int, list[tuple[Optional[Decimal], str]]]:
+    """(cost + freight in pesos, original currency) of every live supplier row."""
+    rows = (
+        db.query(
+            SupplierProduct.product_id,
+            SupplierProduct.cost,
+            SupplierProduct.currency,
+            SupplierProduct.shipping_method,
+            SupplierProduct.shipping_cost_direct,
+            SupplierProduct.shipping_stage1_cost,
+            SupplierProduct.shipping_stage2_cost,
+            SupplierProduct.shipping_stage3_cost,
+            SupplierProduct.shipping_stage4_cost,
+        )
+        .filter(
+            SupplierProduct.product_id.in_(product_ids),
+            SupplierProduct.is_active.is_(True),
+            SupplierProduct.archived_at.is_(None),
+            SupplierProduct.cost > 0,
+        )
+        .all()
+    )
+    by_product: dict[int, list[tuple[Optional[Decimal], str]]] = {}
+    for product_id, cost, currency, method, direct, *stages in rows:
+        freight = direct or 0 if method == "DIRECT" else sum(s or 0 for s in stages)
+        currency = (currency or "MXN").upper()
+        by_product.setdefault(product_id, []).append(
+            (to_mxn(Decimal(str(cost)) + Decimal(str(freight)), currency), currency)
+        )
+    return by_product
 
 
 def get_lowest_supplier_cost(product_id: int, db: Session) -> Optional[Decimal]:
-    """
-    Get the lowest total cost (base cost + shipping) from all active suppliers for a product
-    
-    Args:
-        product_id: The product ID
-        db: Database session
-    
-    Returns:
-        The lowest total supplier cost (including shipping) or None if no suppliers with cost
-    """
-    # Query for cost + total shipping cost based on shipping method
-    from sqlalchemy import func, case
-    
-    # Calculate total shipping cost based on method
-    total_shipping_cost = case(
-        (SupplierProduct.shipping_method == 'DIRECT', func.coalesce(SupplierProduct.shipping_cost_direct, 0)),
-        else_=(
-            func.coalesce(SupplierProduct.shipping_stage1_cost, 0) +
-            func.coalesce(SupplierProduct.shipping_stage2_cost, 0) +
-            func.coalesce(SupplierProduct.shipping_stage3_cost, 0) +
-            func.coalesce(SupplierProduct.shipping_stage4_cost, 0)
-        )
-    )
-    
-    supplier_costs = db.query(
-        (SupplierProduct.cost + total_shipping_cost).label('total_cost')
-    ).filter(
-        and_(
-            SupplierProduct.product_id == product_id,
-            SupplierProduct.is_active == True,
-            SupplierProduct.cost.isnot(None),
-            SupplierProduct.cost > 0
-        )
-    ).order_by((SupplierProduct.cost + total_shipping_cost).asc()).first()
-    
-    return supplier_costs[0] if supplier_costs else None
+    """Lowest live supplier cost, freight included, in pesos."""
+    costs = [c for c, _ in _supplier_costs(db, [product_id]).get(product_id, []) if c is not None]
+    return min(costs) if costs else None
 
 
-def get_lowest_supplier_cost_with_currency(product_id: int, db: Session) -> Optional[tuple[Decimal, str]]:
-    """
-    Get the lowest total cost (base cost + shipping) and currency from all active suppliers for a product
-    
-    Args:
-        product_id: The product ID
-        db: Database session
-    
-    Returns:
-        Tuple of (lowest_cost, currency) or None if no suppliers with cost
-    """
-    from sqlalchemy import func, case
-    
-    # Calculate total shipping cost based on method
-    total_shipping_cost = case(
-        (SupplierProduct.shipping_method == 'DIRECT', func.coalesce(SupplierProduct.shipping_cost_direct, 0)),
-        else_=(
-            func.coalesce(SupplierProduct.shipping_stage1_cost, 0) +
-            func.coalesce(SupplierProduct.shipping_stage2_cost, 0) +
-            func.coalesce(SupplierProduct.shipping_stage3_cost, 0) +
-            func.coalesce(SupplierProduct.shipping_stage4_cost, 0)
-        )
-    )
-    
-    supplier_costs = db.query(
-        (SupplierProduct.cost + total_shipping_cost).label('total_cost'),
-        SupplierProduct.currency
-    ).filter(
-        and_(
-            SupplierProduct.product_id == product_id,
-            SupplierProduct.is_active == True,
-            SupplierProduct.cost.isnot(None),
-            SupplierProduct.cost > 0
-        )
-    ).order_by((SupplierProduct.cost + total_shipping_cost).asc()).first()
-    
-    if supplier_costs:
-        return supplier_costs[0], supplier_costs[1]
-    return None
-
-
-def calculate_product_price_with_default_margin(product: Product, db: Session) -> Optional[Decimal]:
-    """
-    Calculate product price using default margin if price is null
-    
-    Args:
-        product: The Product object
-        db: Database session
-    
-    Returns:
-        Calculated price or None if calculation not possible
-    """
-    # If product already has a price, return it
-    if product.price is not None:
-        return product.price
-    
-    # If no default margin, can't calculate
-    if product.default_margin is None:
-        return None
-    
-    # Get lowest supplier cost
-    lowest_cost = get_lowest_supplier_cost(product.id, db)
-    if lowest_cost is None:
-        return None
-    
-    # Calculate price with margin
-    return calculate_price_with_margin(lowest_cost, product.default_margin)
-
-
-def calculate_product_price_with_currency(product: Product, db: Session) -> Optional[tuple[Decimal, str]]:
-    """
-    Calculate product price with currency using default margin if price is null
-    
-    Args:
-        product: The Product object
-        db: Database session
-    
-    Returns:
-        Tuple of (calculated_price, currency) or None if calculation not possible
-    """
-    # If product already has a price, return it
-    if product.price is not None:
-        return None  # Don't override existing price
-    
-    # If no default margin, can't calculate
-    if product.default_margin is None:
-        return None
-    
-    # Get lowest supplier cost with currency
-    cost_currency = get_lowest_supplier_cost_with_currency(product.id, db)
-    if cost_currency is None:
-        return None
-    
-    lowest_cost, currency = cost_currency
-    
-    # Calculate price with margin
-    calculated_price = calculate_price_with_margin(lowest_cost, product.default_margin)
-    
-    if calculated_price is not None:
-        return calculated_price, currency
-    
-    return None
-
-
-def enrich_products_with_calculated_prices(products: List[Dict[str, Any]], db: Session) -> List[Dict[str, Any]]:
-    """
-    Enrich a list of product dictionaries with calculated prices where needed
-    
-    Args:
-        products: List of product dictionaries from database query
-        db: Database session
-    
-    Returns:
-        List of products with calculated_price field added and price field updated if needed
-    """
+def usd_calculated_prices(db: Session, products: list[Product]) -> dict[int, Optional[Decimal]]:
+    """Calculated price in pesos of the products with a live dollar cost. The
+    rest are left out: their stored calculated_price is already right."""
     if not products:
-        return products
-    
-    # Performance optimization: get all product IDs that need price calculation
-    products_needing_calculation = [
-        p for p in products 
-        if p.get('price') is None and p.get('default_margin') is not None
-    ]
-    
-    if not products_needing_calculation:
-        # No products need calculation, just add the fields
-        for product in products:
-            product['calculated_price'] = None
-            product['is_calculated_price'] = False
-        return products
-    
-    # Batch query for supplier costs for all products that need calculation
-    product_ids = [p['id'] for p in products_needing_calculation]
-    
-    # Get lowest total costs (base cost + shipping) for all products in one query
-    from sqlalchemy import and_, func, case
-    
-    # Calculate total shipping cost based on method
-    total_shipping_cost = case(
-        (SupplierProduct.shipping_method == 'DIRECT', func.coalesce(SupplierProduct.shipping_cost_direct, 0)),
-        else_=(
-            func.coalesce(SupplierProduct.shipping_stage1_cost, 0) +
-            func.coalesce(SupplierProduct.shipping_stage2_cost, 0) +
-            func.coalesce(SupplierProduct.shipping_stage3_cost, 0) +
-            func.coalesce(SupplierProduct.shipping_stage4_cost, 0)
+        return {}
+    costs = _supplier_costs(db, [p.id for p in products])
+    prices: dict[int, Optional[Decimal]] = {}
+    for p in products:
+        rows = costs.get(p.id, [])
+        if not any(currency == "USD" for _, currency in rows):
+            continue
+        known = [c for c, _ in rows if c is not None]
+        prices[p.id] = (
+            calculate_price_with_margin(min(known), Decimal(str(p.default_margin)))
+            if known and p.default_margin is not None
+            else None
         )
-    )
-    
-    lowest_costs_query = db.query(
-        SupplierProduct.product_id,
-        func.min(SupplierProduct.cost + total_shipping_cost).label('lowest_cost')
-    ).filter(
-        and_(
-            SupplierProduct.product_id.in_(product_ids),
-            SupplierProduct.is_active == True,
-            SupplierProduct.cost.isnot(None),
-            SupplierProduct.cost > 0
-        )
-    ).group_by(SupplierProduct.product_id).all()
-    
-    # Create a mapping of product_id -> lowest_cost
-    costs_map = {row.product_id: row.lowest_cost for row in lowest_costs_query}
-    
-    enriched_products = []
-    
-    for product_data in products:
-        enriched_product = product_data.copy()
-        
-        # If price is null and we have default_margin, try to calculate
-        if (product_data.get('price') is None and 
-            product_data.get('default_margin') is not None):
-            
-            lowest_cost = costs_map.get(product_data['id'])
-            if lowest_cost is not None:
-                calculated_price = calculate_price_with_margin(
-                    lowest_cost, 
-                    Decimal(str(product_data['default_margin']))
-                )
-                if calculated_price is not None:
-                    enriched_product['calculated_price'] = float(calculated_price)
-                    enriched_product['price'] = float(calculated_price)  # Use calculated price as display price
-                    enriched_product['is_calculated_price'] = True
-                else:
-                    enriched_product['calculated_price'] = None
-                    enriched_product['is_calculated_price'] = False
-            else:
-                enriched_product['calculated_price'] = None
-                enriched_product['is_calculated_price'] = False
-        else:
-            enriched_product['calculated_price'] = None
-            enriched_product['is_calculated_price'] = False
-        
-        enriched_products.append(enriched_product)
-    
-    return enriched_products
-
-
-def get_product_display_price(product_id: int, db: Session) -> Dict[str, Any]:
-    """
-    Get the display price for a product (either real price or calculated price)
-    
-    Args:
-        product_id: The product ID
-        db: Database session
-    
-    Returns:
-        Dictionary with price information
-    """
-    product = db.query(Product).filter(Product.id == product_id).first()
-    if not product:
-        return {
-            'price': None,
-            'calculated_price': None,
-            'is_calculated': False,
-            'lowest_supplier_cost': None,
-            'margin_used': None
-        }
-    
-    result = {
-        'price': float(product.price) if product.price else None,
-        'calculated_price': None,
-        'is_calculated': False,
-        'lowest_supplier_cost': None,
-        'margin_used': float(product.default_margin) if product.default_margin else None
-    }
-    
-    # If no price set, try to calculate
-    if product.price is None and product.default_margin is not None:
-        lowest_cost = get_lowest_supplier_cost(product_id, db)
-        if lowest_cost is not None:
-            calculated_price = calculate_price_with_margin(lowest_cost, product.default_margin)
-            if calculated_price is not None:
-                result['calculated_price'] = float(calculated_price)
-                result['price'] = float(calculated_price)  # Use as display price
-                result['is_calculated'] = True
-                result['lowest_supplier_cost'] = float(lowest_cost)
-    
-    return result
+    return prices

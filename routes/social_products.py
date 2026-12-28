@@ -7,6 +7,7 @@ from typing import List, Dict, Any, Set, Optional
 from sqlalchemy.orm import Session
 from sqlalchemy import func, and_
 from models import SupplierProduct, ProductCategory
+from services.price_calculator import to_mxn
 from collections import Counter
 import logging
 
@@ -340,7 +341,8 @@ def select_product_for_post(
             cost = float(selected_sp.cost or 0)
             shipping = float(selected_sp.shipping_cost_direct or 0)
             margin = float(selected_sp.default_margin or 0.30)  # Default 30% margin
-            price = (cost + shipping) / (1 - margin) if margin < 1 else cost + shipping
+            cost_basis = float(to_mxn(cost + shipping, selected_sp.currency) or 0)
+            price = cost_basis / (1 - margin) if margin < 1 else cost_basis
             
             product_details = {
                 "id": str(selected_sp.id),

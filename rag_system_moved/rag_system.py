@@ -2,6 +2,7 @@ from .embeddings import generate_embeddings
 from .pinecone_setup import index
 from .claude_llm_setup import llm
 from models import Product, Supplier, SupplierProduct, SessionLocal
+from services.price_calculator import to_mxn
 
 # ── QUOTATION COMPLEXITY TIERS ──────────────────────────────────────────────
 # Sencilla:     known products, no shipping, 1-3 product lines
@@ -109,7 +110,7 @@ def get_products_from_db(fallback_margin=30.0, include_internal_details=False):
                 margin_percentage = margin_decimal * 100
 
                 # Calculate Basis: Cost + Shipping
-                cost_basis = float(sp.cost) + shipping_total
+                cost_basis = float(to_mxn(float(sp.cost) + shipping_total, sp.currency) or 0)
 
                 # Standardized formula: price = cost / (1 - margin)
                 final_price = cost_basis / (1 - margin_decimal) if margin_decimal < 1 else cost_basis
@@ -392,7 +393,8 @@ def _compute_final_price(sp, fallback_margin):
     # A $0 price is a blank, not a price.
     sale_price = float(product.price) if product is not None and product.price else None
 
-    if not sp.cost:
+    # No dollar rate counts as no cost: it lines up as "Consultar".
+    if not sp.cost or to_mxn(sp.cost, sp.currency) is None:
         if sale_price is not None:
             return sale_price, None, None, "PRECIO DE VENTA", 0.0
         return None, None, None, None, 0.0
@@ -404,6 +406,7 @@ def _compute_final_price(sp, fallback_margin):
         float(sp.shipping_stage3_cost or 0) +
         float(sp.shipping_stage4_cost or 0)
     )
+    shipping_total = float(to_mxn(shipping_total, sp.currency))
     # default_margin is DECIMAL (0.20 = 20%), fallback_margin is a percentage.
     margin_decimal = float(sp.default_margin) if sp.default_margin else (fallback_margin / 100)
     margin_percentage = margin_decimal * 100
@@ -416,7 +419,7 @@ def _compute_final_price(sp, fallback_margin):
         margin_percentage = fallback_margin
         margin_source = f"FALLBACK (DB margin {float(sp.default_margin) * 100:.1f}% too low)"
 
-    cost_basis = float(sp.cost) + shipping_total
+    cost_basis = float(to_mxn(sp.cost, sp.currency)) + shipping_total
     if sale_price is not None and sale_price > 0:
         # Same margin-on-price convention as the formula below, so it reads alike.
         return sale_price, cost_basis, (1 - cost_basis / sale_price) * 100, "PRECIO DE VENTA", shipping_total

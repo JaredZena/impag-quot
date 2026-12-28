@@ -12,12 +12,7 @@ from pydantic import (
 from datetime import datetime, timezone
 from models import get_db, Product, Supplier, SupplierProduct, ProductUnit
 from services.store_text import normalize_store_text
-from services.price_calculator import (
-    enrich_products_with_calculated_prices,
-    get_product_display_price,
-    calculate_product_price_with_currency,
-    get_lowest_supplier_cost_with_currency,
-)
+from services.price_calculator import usd_calculated_prices
 from routes.product_images import presigned_image_urls, primary_image_url
 from auth import verify_google_token
 
@@ -689,24 +684,11 @@ def get_products(
     )
 
     from_sheet = sheet_priced_ids(db, [p.id for p in products])
+    usd_prices = usd_calculated_prices(db, products)
 
     for p in products:
-        # Get currency for calculated prices or check supplier currencies for manual prices
-        calculated_currency = None
-        if p.price is None and p.calculated_price is not None:
-            # Try to get currency for calculated price
-            price_currency = calculate_product_price_with_currency(p, db)
-            if price_currency:
-                _, calculated_currency = price_currency
-        elif p.price is not None:
-            # For manual prices, check if there are suppliers with different currencies
-            # Get the currency of the lowest-cost supplier
-            lowest_cost_currency = get_lowest_supplier_cost_with_currency(p.id, db)
-            if lowest_cost_currency:
-                _, calculated_currency = lowest_cost_currency
-            else:
-                # If no suppliers, default to MXN
-                calculated_currency = "MXN"
+        calculated_price = usd_prices.get(p.id, p.calculated_price)
+        effective_price = p.price if p.price is not None else calculated_price
 
         product_data = {
             "id": p.id,
@@ -718,15 +700,7 @@ def get_products(
             "unit": p.unit.value if p.unit else None,
             "package_size": p.package_size,
             "sku": p.sku,
-            "price": (
-                float(p.price)
-                if p.price is not None
-                else (
-                    float(p.calculated_price)
-                    if p.calculated_price is not None
-                    else None
-                )
-            ),
+            "price": float(effective_price) if effective_price is not None else None,
             "stock": p.stock,
             "supplier_stock": int(supplier_stock.get(p.id, 0)),
             "specifications": p.specifications,
@@ -739,11 +713,11 @@ def get_products(
                 float(p.default_margin) if p.default_margin is not None else None
             ),
             "calculated_price": (
-                float(p.calculated_price) if p.calculated_price is not None else None
+                float(calculated_price) if calculated_price is not None else None
             ),
-            "is_calculated_price": p.price is None and p.calculated_price is not None,
+            "is_calculated_price": p.price is None and calculated_price is not None,
             "price_from_sheet": p.id in from_sheet,
-            "currency": calculated_currency,  # Currency of the calculated price
+            "currency": "MXN" if effective_price is not None else None,
             "embedded": p.embedded,
             "is_active": p.is_active,
             "archived_at": p.archived_at,
@@ -874,22 +848,10 @@ def get_product(
             "message": None,
         }
 
-    # Get currency for calculated prices or check supplier currencies for manual prices
-    calculated_currency = None
-    if product.price is None and product.calculated_price is not None:
-        # Try to get currency for calculated price
-        price_currency = calculate_product_price_with_currency(product, db)
-        if price_currency:
-            _, calculated_currency = price_currency
-    elif product.price is not None:
-        # For manual prices, check if there are suppliers with different currencies
-        # Get the currency of the lowest-cost supplier
-        lowest_cost_currency = get_lowest_supplier_cost_with_currency(product.id, db)
-        if lowest_cost_currency:
-            _, calculated_currency = lowest_cost_currency
-        else:
-            # If no suppliers, default to MXN
-            calculated_currency = "MXN"
+    calculated_price = usd_calculated_prices(db, [product]).get(
+        product.id, product.calculated_price
+    )
+    effective_price = product.price if product.price is not None else calculated_price
 
     data = {
         "id": product.id,
@@ -901,15 +863,7 @@ def get_product(
         "unit": product.unit.value if product.unit else None,
         "package_size": product.package_size,
         "sku": product.sku,
-        "price": (
-            float(product.price)
-            if product.price is not None
-            else (
-                float(product.calculated_price)
-                if product.calculated_price is not None
-                else None
-            )
-        ),
+        "price": float(effective_price) if effective_price is not None else None,
         "stock": product.stock,
         "specifications": product.specifications,
         "images": presigned_image_urls(product.images),
@@ -922,14 +876,12 @@ def get_product(
             else None
         ),
         "calculated_price": (
-            float(product.calculated_price)
-            if product.calculated_price is not None
-            else None
+            float(calculated_price) if calculated_price is not None else None
         ),
         "is_calculated_price": product.price is None
-        and product.calculated_price is not None,
+        and calculated_price is not None,
         "price_from_sheet": bool(sheet_priced_ids(db, [product.id])),
-        "currency": calculated_currency,  # Currency of the calculated price
+        "currency": "MXN" if effective_price is not None else None,
         "embedded": product.embedded,
         "is_active": product.is_active,
         "archived_at": product.archived_at,

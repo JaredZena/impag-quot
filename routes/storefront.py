@@ -44,10 +44,7 @@ from models import (
     get_db,
 )
 from services.store_text import normalize_store_text
-from services.price_calculator import (
-    calculate_product_price_with_currency,
-    get_lowest_supplier_cost_with_currency,
-)
+from services.price_calculator import usd_calculated_prices
 
 # NOTE: unlike routes/products.py, this router must NOT apply
 # verify_google_token at router level — GET /products below is called by a
@@ -114,21 +111,12 @@ def get_storefront_products(
         .all()
     )
 
+    usd_prices = usd_calculated_prices(db, products)
     data = []
     for p in products:
-        # Currency of the effective price, mirroring legacy GET /products
-        # (routes/products.py) via the shared price_calculator helpers.
-        calculated_currency = None
-        if p.price is None and p.calculated_price is not None:
-            price_currency = calculate_product_price_with_currency(p, db)
-            if price_currency:
-                _, calculated_currency = price_currency
-        elif p.price is not None:
-            lowest_cost_currency = get_lowest_supplier_cost_with_currency(p.id, db)
-            if lowest_cost_currency:
-                _, calculated_currency = lowest_cost_currency
-            else:
-                calculated_currency = "MXN"
+        # Always pesos: a dollar cost is converted before the margin.
+        calculated_price = usd_prices.get(p.id, p.calculated_price)
+        effective_price = p.price if p.price is not None else calculated_price
 
         data.append(
             {
@@ -146,23 +134,12 @@ def get_storefront_products(
                 "sku": p.sku,
                 # Manual price if set, else the cached calculated fallback —
                 # identical to legacy GET /products.
-                "price": (
-                    float(p.price)
-                    if p.price is not None
-                    else (
-                        float(p.calculated_price)
-                        if p.calculated_price is not None
-                        else None
-                    )
-                ),
+                "price": float(effective_price) if effective_price is not None else None,
                 "calculated_price": (
-                    float(p.calculated_price)
-                    if p.calculated_price is not None
-                    else None
+                    float(calculated_price) if calculated_price is not None else None
                 ),
-                "is_calculated_price": p.price is None
-                and p.calculated_price is not None,
-                "currency": calculated_currency,
+                "is_calculated_price": p.price is None and calculated_price is not None,
+                "currency": "MXN" if effective_price is not None else None,
                 # Public image URLs in display order (first = primary). Empty
                 # list when R2_PUBLIC_BASE_URL is unset (the sync skips empty).
                 "images": (

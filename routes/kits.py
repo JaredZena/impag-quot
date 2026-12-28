@@ -5,6 +5,7 @@ from typing import List, Optional
 from pydantic import BaseModel
 from datetime import datetime
 from models import get_db, Kit, KitItem, Product, SupplierProduct
+from services.price_calculator import to_mxn
 from auth import verify_google_token
 
 router = APIRouter(prefix="/kits", tags=["kits"], dependencies=[Depends(verify_google_token)])
@@ -121,7 +122,7 @@ def get_kits(
                     "product_sku": item.supplier_product.sku if item.supplier_product else (item.product.sku if item.product else "N/A"),
                     "supplier_name": item.supplier_product.supplier.name if item.supplier_product and item.supplier_product.supplier else None,
                     "quantity": item.quantity,
-                    "unit_price": float(item.unit_price) if item.unit_price else (float(item.supplier_product.cost) if item.supplier_product and item.supplier_product.cost else (float(item.product.price) if item.product and item.product.price else None)),
+                    "unit_price": float(item.unit_price) if item.unit_price else (float(to_mxn(item.supplier_product.cost, item.supplier_product.currency) or 0) if item.supplier_product and item.supplier_product.cost else (float(item.product.price) if item.product and item.product.price else None)),
                     "notes": item.notes
                 }
                 for item in kit.items
@@ -131,7 +132,7 @@ def get_kits(
         # Calculate total cost
         calculated_cost = 0
         for item in kit.items:
-            item_price = item.unit_price or (item.supplier_product.cost if item.supplier_product and item.supplier_product.cost else (item.product.price if item.product and item.product.price else 0))
+            item_price = item.unit_price or ((to_mxn(item.supplier_product.cost, item.supplier_product.currency) or 0) if item.supplier_product and item.supplier_product.cost else (item.product.price if item.product and item.product.price else 0))
             calculated_cost += float(item_price) * item.quantity
         
         kit_dict["calculated_cost"] = calculated_cost if calculated_cost > 0 else None
@@ -171,7 +172,7 @@ def get_kit(kit_id: int, db: Session = Depends(get_db)):
                 "product_sku": item.supplier_product.sku if item.supplier_product else (item.product.sku if item.product else "N/A"),
                 "supplier_name": item.supplier_product.supplier.name if item.supplier_product and item.supplier_product.supplier else None,
                 "quantity": item.quantity,
-                "unit_price": float(item.unit_price) if item.unit_price else (float(item.supplier_product.cost) if item.supplier_product and item.supplier_product.cost else (float(item.product.price) if item.product and item.product.price else None)),
+                "unit_price": float(item.unit_price) if item.unit_price else (float(to_mxn(item.supplier_product.cost, item.supplier_product.currency) or 0) if item.supplier_product and item.supplier_product.cost else (float(item.product.price) if item.product and item.product.price else None)),
                 "notes": item.notes
             }
             for item in kit.items
@@ -181,7 +182,7 @@ def get_kit(kit_id: int, db: Session = Depends(get_db)):
     # Calculate total cost
     calculated_cost = 0
     for item in kit.items:
-        item_price = item.unit_price or (item.supplier_product.cost if item.supplier_product and item.supplier_product.cost else (item.product.price if item.product and item.product.price else 0))
+        item_price = item.unit_price or ((to_mxn(item.supplier_product.cost, item.supplier_product.currency) or 0) if item.supplier_product and item.supplier_product.cost else (item.product.price if item.product and item.product.price else 0))
         calculated_cost += float(item_price) * item.quantity
     
     kit_dict["calculated_cost"] = calculated_cost if calculated_cost > 0 else None

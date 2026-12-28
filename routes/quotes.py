@@ -25,7 +25,7 @@ from models import (
     SupplierProduct,
     get_next_quote_number,
 )
-from services.price_calculator import get_product_display_price
+from services.price_calculator import to_mxn
 from services import web_quote_email
 from services.quote_followup import STALE_DAYS as FOLLOWUP_STALE_DAYS
 from services import quote_capture, quote_next_action, quote_pdf
@@ -1237,7 +1237,10 @@ def search_products(
             cost = float(sp.cost or 0)
             shipping = float(sp.shipping_cost_direct or 0)
             margin = float(sp.default_margin or 0.25)
-            cost_basis = cost + shipping
+            in_mxn = to_mxn(cost + shipping, sp.currency)
+            if in_mxn is None:
+                continue  # no dollar rate: no price beats one 20 times too low
+            cost_basis = float(in_mxn)
             display_price = cost_basis / (1 - margin) if margin < 1 else cost_basis
             price_source = "calculado"
             unit = sp.unit or (
