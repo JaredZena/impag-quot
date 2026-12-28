@@ -44,7 +44,7 @@ from models import (
     get_db,
 )
 from services.store_text import normalize_store_text
-from services.price_calculator import usd_calculated_prices
+from services.price_calculator import recalculated_prices
 
 # NOTE: unlike routes/products.py, this router must NOT apply
 # verify_google_token at router level — GET /products below is called by a
@@ -111,11 +111,11 @@ def get_storefront_products(
         .all()
     )
 
-    usd_prices = usd_calculated_prices(db, products)
+    recalculated = recalculated_prices(db, products)
     data = []
     for p in products:
-        # Always pesos: a dollar cost is converted before the margin.
-        calculated_price = usd_prices.get(p.id, p.calculated_price)
+        # Always pesos, from the live supplier costs.
+        calculated_price = recalculated.get(p.id, p.calculated_price)
         effective_price = p.price if p.price is not None else calculated_price
 
         data.append(

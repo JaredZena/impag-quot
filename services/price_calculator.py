@@ -6,8 +6,8 @@ app shows, quotes or publishes is in pesos, so the cost and its freight are
 converted at today's rate before anything is compared or calculated.
 
 product.calculated_price is filled by a database trigger that knows nothing
-about currencies: for a product with a dollar cost read it through
-usd_calculated_prices().
+about currencies and still counts archived supplier rows: read it through
+recalculated_prices(), which corrects the products where that matters.
 """
 
 from decimal import Decimal
@@ -75,16 +75,29 @@ def get_lowest_supplier_cost(product_id: int, db: Session) -> Optional[Decimal]:
     return min(costs) if costs else None
 
 
-def usd_calculated_prices(db: Session, products: list[Product]) -> dict[int, Optional[Decimal]]:
-    """Calculated price in pesos of the products with a live dollar cost. The
-    rest are left out: their stored calculated_price is already right."""
+def recalculated_prices(db: Session, products: list[Product]) -> dict[int, Optional[Decimal]]:
+    """Calculated price in pesos of the products whose stored calculated_price
+    can be wrong: a live dollar cost, or no typed price and an archived supplier
+    row the trigger still counts. The rest are left out: with a typed price the
+    stored value is only the store's cost floor, and raising it takes products
+    off sale."""
     if not products:
         return {}
-    costs = _supplier_costs(db, [p.id for p in products])
+    ids = [p.id for p in products]
+    costs = _supplier_costs(db, ids)
+    archived = {
+        pid
+        for (pid,) in db.query(SupplierProduct.product_id).filter(
+            SupplierProduct.product_id.in_(ids),
+            SupplierProduct.is_active.is_(True),
+            SupplierProduct.archived_at.isnot(None),
+            SupplierProduct.cost > 0,
+        )
+    }
     prices: dict[int, Optional[Decimal]] = {}
     for p in products:
         rows = costs.get(p.id, [])
-        if not any(currency == "USD" for _, currency in rows):
+        if not (p.price is None and p.id in archived) and not any(currency == "USD" for _, currency in rows):
             continue
         known = [c for c, _ in rows if c is not None]
         prices[p.id] = (

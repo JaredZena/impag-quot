@@ -49,7 +49,7 @@ from models import (
     get_db,
 )
 from services.exchange_rate_service import exchange_rate_service
-from services.price_calculator import usd_calculated_prices
+from services.price_calculator import recalculated_prices
 
 # NO router-level auth: every endpoint takes its own Depends(verify_google_token)
 # because created_by needs the user's email.
@@ -515,11 +515,11 @@ def search_pos_products(
     # Effective selling price = price ?? calculated_price, always in pesos (same
     # as routes/storefront.py). One batched query for the whole page — this
     # endpoint fires per keystroke, no per-row supplier lookups.
-    usd_prices = usd_calculated_prices(db, [p for p in rows if p.price is None])
+    recalculated = recalculated_prices(db, [p for p in rows if p.price is None])
 
     items = []
     for p in rows:
-        price = p.price if p.price is not None else usd_prices.get(p.id, p.calculated_price)
+        price = p.price if p.price is not None else recalculated.get(p.id, p.calculated_price)
         currency = "MXN" if price is not None else None
         items.append(
             {

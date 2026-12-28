@@ -12,7 +12,7 @@ from pydantic import (
 from datetime import datetime, timezone
 from models import get_db, Product, Supplier, SupplierProduct, ProductUnit
 from services.store_text import normalize_store_text
-from services.price_calculator import usd_calculated_prices
+from services.price_calculator import recalculated_prices
 from routes.product_images import presigned_image_urls, primary_image_url
 from auth import verify_google_token
 
@@ -684,10 +684,10 @@ def get_products(
     )
 
     from_sheet = sheet_priced_ids(db, [p.id for p in products])
-    usd_prices = usd_calculated_prices(db, products)
+    recalculated = recalculated_prices(db, products)
 
     for p in products:
-        calculated_price = usd_prices.get(p.id, p.calculated_price)
+        calculated_price = recalculated.get(p.id, p.calculated_price)
         effective_price = p.price if p.price is not None else calculated_price
 
         product_data = {
@@ -848,7 +848,7 @@ def get_product(
             "message": None,
         }
 
-    calculated_price = usd_calculated_prices(db, [product]).get(
+    calculated_price = recalculated_prices(db, [product]).get(
         product.id, product.calculated_price
     )
     effective_price = product.price if product.price is not None else calculated_price

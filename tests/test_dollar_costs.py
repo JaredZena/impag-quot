@@ -28,7 +28,7 @@ engine = create_engine(
 Base.metadata.create_all(bind=engine)
 Session = sessionmaker(bind=engine, autoflush=False)
 client = TestClient(app)
-PUMP, MIXED, PESOS, TYPED, NO_COST = 1, 2, 3, 4, 5
+PUMP, MIXED, PESOS, TYPED, NO_COST, OLD_ROW, FLOOR = 1, 2, 3, 4, 5, 6, 7
 PUMP_MXN = 9213.0  # 383.93 x 18 / 0.75, to within a peso
 
 
@@ -49,6 +49,8 @@ def setup_module(module):
             (PESOS, "Codo", None, "133.33"),
             (TYPED, "Variador", "15000", "990.67"),
             (NO_COST, "Sin costo", None, None),
+            (OLD_ROW, "Conector MC4", None, "1.35"),
+            (FLOOR, "Malla sombra", "120", "100"),
         ):
             db.add(Product(
                 id=pid, name=name, sku=f"D{pid}", unit=ProductUnit.PIEZA, iva=True, is_active=True, stock=1,
@@ -68,6 +70,10 @@ def setup_module(module):
         cost(MIXED, "1.34", "MXN", archived_at=datetime(2025, 9, 1))
         cost(PESOS, "100", "MXN")
         cost(TYPED, "743", "USD")
+        cost(FLOOR, "105", "MXN")
+        cost(FLOOR, "75", "MXN", archived_at=datetime(2025, 9, 1))
+        cost(OLD_ROW, "20.96", "MXN")
+        cost(OLD_ROW, "1.01", "MXN", archived_at=datetime(2025, 9, 1))
         db.commit()
 
 
@@ -96,6 +102,7 @@ def test_product_list_and_detail_convert_the_dollar_cost():
 
 def test_an_archived_supplier_row_does_not_set_the_price():
     assert listed()[MIXED]["price"] == 33.36  # 1.39 x 18 / 0.75
+    assert listed()[OLD_ROW]["price"] == 27.95  # 20.96 / 0.75, not 1.01 / 0.75
 
 
 def test_peso_costs_typed_prices_and_blanks_are_untouched():
@@ -112,6 +119,14 @@ def test_store_feed(monkeypatch):
     rows = {p["id"]: p for p in client.get("/storefront/products").json()["data"]}
     assert rows[PUMP]["price"] == pytest.approx(PUMP_MXN, abs=2) and rows[PUMP]["currency"] == "MXN"
     assert rows[TYPED]["calculated_price"] == 17832.0  # the store's cost floor is in pesos too
+
+
+def test_a_typed_price_keeps_its_store_floor(monkeypatch):
+    import routes.storefront as sf
+
+    monkeypatch.setattr(sf, "_require_feed_key", lambda key: None)
+    rows = {p["id"]: p for p in client.get("/storefront/products").json()["data"]}
+    assert (rows[FLOOR]["price"], rows[FLOOR]["calculated_price"]) == (120, 100)
 
 
 def test_register_and_quote_search():
